@@ -1,0 +1,686 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core identity & validation helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function matchesVerifiedPhone(normPhone) {
+      return isSignedIn()
+        && normPhone is string
+        && normPhone.size() >= 8
+        && 'phone_number' in request.auth.token
+        && request.auth.token.phone_number == normPhone;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'adrikaghosh2006@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function adminRole() {
+      return isBootstrappedSuperAdmin()
+        ? 'super_admin'
+        : get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        adminRole() == 'super_admin'
+      );
+    }
+
+    function isEventAdmin() {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        (adminRole() == 'event_admin' || adminRole() == 'super_admin')
+      );
+    }
+
+    function isContentEditor() {
+      return isEventAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        adminRole() == 'content_editor'
+      );
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'phoneVerified', 'publicDirectoryOptIn', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'phone', 'normalizedPhone', 'phoneVerified',
+          'college', 'department', 'yearSemester', 'instrument', 'genres', 'bio',
+          'photoUrl', 'publicDirectoryOptIn', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.phoneVerified is bool
+        && data.publicDirectoryOptIn is bool
+        && data.status in ['active', 'alumni', 'pending']
+        && isOptionalString(data, 'email', 180)
+        && isOptionalString(data, 'phone', 24)
+        && isOptionalString(data, 'normalizedPhone', 16)
+        && isOptionalString(data, 'college', 160)
+        && isOptionalString(data, 'department', 120)
+        && isOptionalString(data, 'yearSemester', 60)
+        && isOptionalString(data, 'instrument', 80)
+        && isOptionalString(data, 'genres', 160)
+        && isOptionalString(data, 'bio', 800)
+        && isOptionalString(data, 'photoUrl', 600)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicMember(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'college', 'department', 'yearSemester',
+          'roleLabel', 'instrument', 'genres', 'eventsCount', 'photoUrl', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && isOptionalString(data, 'college', 160)
+        && isOptionalString(data, 'department', 120)
+        && isOptionalString(data, 'yearSemester', 60)
+        && isOptionalString(data, 'roleLabel', 80)
+        && isOptionalString(data, 'instrument', 80)
+        && isOptionalString(data, 'genres', 160)
+        && isOptionalString(data, 'photoUrl', 600)
+        && (!('eventsCount' in data) || (data.eventsCount is number && data.eventsCount >= 0 && data.eventsCount <= 500))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'role', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'role', 'createdBy', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.role in ['super_admin', 'event_admin', 'content_editor']
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && isOptionalString(data, 'email', 180)
+        && isOptionalString(data, 'name', 120)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClubEvent(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'year', 'published', 'featured', 'registrationOpen', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'year', 'dateLabel', 'venue', 'collaboration',
+          'shortSummary', 'description', 'coverImage', 'galleryUrls', 'videoUrls',
+          'highlights', 'results', 'sourceSystem', 'registrationOpen', 'published',
+          'featured', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.category in ['competition', 'audition', 'workshop', 'farewell', 'collaboration', 'other']
+        && data.year is number && data.year >= 1990 && data.year <= 2100
+        && data.registrationOpen is bool
+        && data.published is bool
+        && data.featured is bool
+        && isOptionalString(data, 'dateLabel', 80)
+        && isOptionalString(data, 'venue', 160)
+        && isOptionalString(data, 'collaboration', 160)
+        && isOptionalString(data, 'shortSummary', 360)
+        && isOptionalString(data, 'description', 4000)
+        && isOptionalString(data, 'coverImage', 600)
+        && isOptionalString(data, 'sourceSystem', 80)
+        && (!('galleryUrls' in data) || (data.galleryUrls is list && data.galleryUrls.size() <= 12))
+        && (!('videoUrls' in data) || (data.videoUrls is list && data.videoUrls.size() <= 10))
+        && (!('highlights' in data) || (data.highlights is list && data.highlights.size() <= 12))
+        && (!('results' in data) || (data.results is list && data.results.size() <= 12))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParticipant(data) {
+      return data.keys().hasAll(['fullName', 'matchStatus', 'sourceDatabases', 'totalEvents', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'fullName', 'normalizedPhone', 'phone', 'email', 'college', 'department',
+          'normalizedDepartment', 'yearSemester', 'normalizedSemester', 'sourceDatabases',
+          'linkedUserId', 'matchStatus', 'duplicateFlagReason', 'mergedIntoId',
+          'totalEvents', 'createdAt', 'updatedAt'
+        ])
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.matchStatus in ['verified', 'auto_matched', 'needs_review', 'merged']
+        && data.sourceDatabases is list && data.sourceDatabases.size() <= 12
+        && data.totalEvents is number && data.totalEvents >= 0 && data.totalEvents <= 500
+        && isOptionalString(data, 'normalizedPhone', 16)
+        && isOptionalString(data, 'phone', 24)
+        && isOptionalString(data, 'email', 180)
+        && isOptionalString(data, 'college', 160)
+        && isOptionalString(data, 'department', 120)
+        && isOptionalString(data, 'normalizedDepartment', 120)
+        && isOptionalString(data, 'yearSemester', 60)
+        && isOptionalString(data, 'normalizedSemester', 60)
+        && isOptionalString(data, 'linkedUserId', 128)
+        && isOptionalString(data, 'duplicateFlagReason', 400)
+        && isOptionalString(data, 'mergedIntoId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAudition(data) {
+      return data.keys().hasAll(['sourceDatabase', 'track', 'fullName', 'status', 'matchStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'sourceDatabase', 'sourceRecordId', 'originalTimestamp', 'track', 'userId',
+          'participantId', 'fullName', 'normalizedPhone', 'phone', 'email', 'department',
+          'normalizedDepartment', 'yearSemester', 'normalizedSemester',
+          'auditionMode', 'needsBackingTrack', 'backingTrackDetails',
+          'preferredDate', 'preferredTime', 'preferredTimeReadable', 'customPreferredTime',
+          'slotRequestType', 'song', 'preferredGenre', 'vocalRange',
+          'instrument', 'otherInstruments', 'yearsOfExperience',
+          'videoLink', 'performedBefore', 'previousExperience', 'anythingElse',
+          'statusNote', 'reviews', 'auditionResult', 'finalSelection',
+          'isDuplicate', 'duplicateOfRef',
+          'status', 'matchStatus', 'reviewerNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.sourceDatabase in ['vocal_auditions_2026', 'band_auditions_2026', 'live_portal']
+        && data.track in ['vocal', 'band']
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.status in ['submitted', 'under_review', 'shortlisted', 'selected', 'waitlisted', 'declined']
+        && data.matchStatus in ['auto_matched', 'needs_review', 'unlinked', 'admin_verified']
+        && isOptionalString(data, 'sourceRecordId', 128)
+        && isOptionalString(data, 'originalTimestamp', 80)
+        && isOptionalString(data, 'userId', 128)
+        && isOptionalString(data, 'participantId', 128)
+        && isOptionalString(data, 'normalizedPhone', 16)
+        && isOptionalString(data, 'phone', 24)
+        && isOptionalString(data, 'email', 180)
+        && isOptionalString(data, 'department', 120)
+        && isOptionalString(data, 'normalizedDepartment', 120)
+        && isOptionalString(data, 'yearSemester', 60)
+        && isOptionalString(data, 'normalizedSemester', 60)
+        && isOptionalString(data, 'auditionMode', 40)
+        && isOptionalString(data, 'needsBackingTrack', 40)
+        && isOptionalString(data, 'backingTrackDetails', 300)
+        && isOptionalString(data, 'preferredDate', 60)
+        && isOptionalString(data, 'preferredTime', 80)
+        && isOptionalString(data, 'preferredTimeReadable', 120)
+        && isOptionalString(data, 'customPreferredTime', 160)
+        && isOptionalString(data, 'slotRequestType', 60)
+        && isOptionalString(data, 'song', 240)
+        && isOptionalString(data, 'preferredGenre', 160)
+        && isOptionalString(data, 'vocalRange', 100)
+        && isOptionalString(data, 'instrument', 120)
+        && isOptionalString(data, 'otherInstruments', 200)
+        && isOptionalString(data, 'yearsOfExperience', 60)
+        && isOptionalString(data, 'videoLink', 600)
+        && isOptionalString(data, 'performedBefore', 40)
+        && isOptionalString(data, 'previousExperience', 1500)
+        && isOptionalString(data, 'anythingElse', 1500)
+        && isOptionalString(data, 'statusNote', 1000)
+        && isOptionalString(data, 'reviews', 1500)
+        && isOptionalString(data, 'auditionResult', 200)
+        && isOptionalString(data, 'finalSelection', 200)
+        && (!('isDuplicate' in data) || data.isDuplicate is bool)
+        && isOptionalString(data, 'duplicateOfRef', 128)
+        && isOptionalString(data, 'reviewerNotes', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFarewell(data) {
+      return data.keys().hasAll(['sourceDatabase', 'fullName', 'amountInr', 'status', 'matchStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'sourceDatabase', 'sourceRecordId', 'originalTimestamp', 'eventTitle',
+          'linkedUserId', 'participantId', 'fullName', 'normalizedPhone', 'phone',
+          'amountInr', 'upiId', 'paidToUpi', 'receiptId', 'screenshotUrl',
+          'checked', 'isDuplicate', 'duplicateOfRef',
+          'status', 'matchStatus', 'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.sourceDatabase in ['farewell_final_encore_2026']
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 100000
+        && data.status in ['pending_verification', 'verified', 'flagged']
+        && data.matchStatus in ['auto_matched', 'needs_review', 'unlinked', 'admin_verified']
+        && isOptionalString(data, 'sourceRecordId', 128)
+        && isOptionalString(data, 'originalTimestamp', 80)
+        && isOptionalString(data, 'eventTitle', 160)
+        && isOptionalString(data, 'linkedUserId', 128)
+        && isOptionalString(data, 'participantId', 128)
+        && isOptionalString(data, 'normalizedPhone', 16)
+        && isOptionalString(data, 'phone', 24)
+        && isOptionalString(data, 'upiId', 120)
+        && isOptionalString(data, 'paidToUpi', 120)
+        && isOptionalString(data, 'receiptId', 120)
+        && isOptionalString(data, 'screenshotUrl', 800)
+        && (!('checked' in data) || data.checked is bool)
+        && (!('isDuplicate' in data) || data.isDuplicate is bool)
+        && isOptionalString(data, 'duplicateOfRef', 128)
+        && isOptionalString(data, 'adminNotes', 600)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWinterReg(data) {
+      return data.keys().hasAll(['registrationId', 'userId', 'fullName', 'email', 'phone', 'college', 'singingCategory', 'videoUrl', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'registrationId', 'userId', 'fullName', 'email', 'phone', 'normalizedPhone',
+          'college', 'department', 'singingCategory', 'genre', 'competitionDetails',
+          'videoUrl', 'videoFileName', 'videoMimeType', 'videoSizeBytes',
+          'status', 'reviewerNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.registrationId is string && data.registrationId.size() >= 4 && data.registrationId.size() <= 64
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 24
+        && data.college is string && data.college.size() >= 2 && data.college.size() <= 160
+        && data.singingCategory is string && data.singingCategory.size() >= 2 && data.singingCategory.size() <= 100
+        && data.videoUrl is string && data.videoUrl.size() >= 5 && data.videoUrl.size() <= 800
+        && data.status in ['submitted', 'under_review', 'shortlisted', 'finalist', 'winner', 'runner_up', 'declined']
+        && isOptionalString(data, 'normalizedPhone', 16)
+        && isOptionalString(data, 'department', 120)
+        && isOptionalString(data, 'genre', 120)
+        && isOptionalString(data, 'competitionDetails', 1000)
+        && isOptionalString(data, 'videoFileName', 240)
+        && isOptionalString(data, 'videoMimeType', 80)
+        && (!('videoSizeBytes' in data) || (data.videoSizeBytes is number && data.videoSizeBytes >= 0 && data.videoSizeBytes <= 200000000))
+        && isOptionalString(data, 'reviewerNotes', 800)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCertificate(data) {
+      return data.keys().hasAll(['certificateId', 'recipientName', 'eventTitle', 'recognitionType', 'issuedDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'certificateId', 'recipientName', 'eventTitle', 'eventId', 'recognitionType',
+          'issuedDate', 'issuedByName', 'citation', 'certificateUrl', 'linkedUserId',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.certificateId is string && isValidId(data.certificateId)
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 120
+        && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 160
+        && data.recognitionType in ['participation', 'winner', 'runner_up', 'volunteer', 'organising_committee', 'special_contribution', 'membership']
+        && data.issuedDate is string && data.issuedDate.size() >= 4 && data.issuedDate.size() <= 40
+        && data.status in ['issued', 'revoked']
+        && isOptionalString(data, 'eventId', 128)
+        && isOptionalString(data, 'issuedByName', 120)
+        && isOptionalString(data, 'citation', 400)
+        && isOptionalString(data, 'certificateUrl', 600)
+        && isOptionalString(data, 'linkedUserId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDonation(data) {
+      return data.keys().hasAll(['amountInr', 'purpose', 'paymentMethod', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'donorUid', 'donorName', 'phone', 'email', 'amountInr', 'purpose',
+          'paymentMethod', 'upiVpa', 'transactionRef', 'receiptNumber',
+          'screenshotUrl', 'status', 'verifiedBy', 'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.amountInr is number && data.amountInr >= 10 && data.amountInr <= 1000000
+        && data.purpose is string && data.purpose.size() >= 2 && data.purpose.size() <= 200
+        && data.paymentMethod in ['upi_qr', 'gateway']
+        && data.status in ['pending_verification', 'verified', 'failed', 'rejected']
+        && isOptionalString(data, 'donorUid', 128)
+        && isOptionalString(data, 'donorName', 120)
+        && isOptionalString(data, 'phone', 24)
+        && isOptionalString(data, 'email', 180)
+        && isOptionalString(data, 'upiVpa', 80)
+        && isOptionalString(data, 'transactionRef', 120)
+        && isOptionalString(data, 'receiptNumber', 80)
+        && isOptionalString(data, 'screenshotUrl', 600)
+        && isOptionalString(data, 'verifiedBy', 128)
+        && isOptionalString(data, 'adminNotes', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidImportBatch(data) {
+      return data.keys().hasAll(['sourceDatabase', 'fileName', 'totalRows', 'importedCount', 'skippedDuplicates', 'flaggedForReview', 'importedByUid', 'createdAt'])
+        && data.keys().hasOnly([
+          'sourceDatabase', 'fileName', 'totalRows', 'importedCount',
+          'skippedDuplicates', 'excludedCount', 'duplicateCount',
+          'missingFieldsCount', 'preservedLinksCount',
+          'flaggedForReview', 'importedByUid', 'importedByEmail', 'createdAt'
+        ])
+        && data.sourceDatabase in ['vocal_auditions_2026', 'band_auditions_2026', 'farewell_final_encore_2026']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240
+        && data.totalRows is number && data.totalRows >= 0 && data.totalRows <= 10000
+        && data.importedCount is number && data.importedCount >= 0 && data.importedCount <= 10000
+        && data.skippedDuplicates is number && data.skippedDuplicates >= 0 && data.skippedDuplicates <= 10000
+        && (!('excludedCount' in data) || (data.excludedCount is number && data.excludedCount >= 0 && data.excludedCount <= 10000))
+        && (!('duplicateCount' in data) || (data.duplicateCount is number && data.duplicateCount >= 0 && data.duplicateCount <= 10000))
+        && (!('missingFieldsCount' in data) || (data.missingFieldsCount is number && data.missingFieldsCount >= 0 && data.missingFieldsCount <= 10000))
+        && (!('preservedLinksCount' in data) || (data.preservedLinksCount is number && data.preservedLinksCount >= 0 && data.preservedLinksCount <= 10000))
+        && data.flaggedForReview is number && data.flaggedForReview >= 0 && data.flaggedForReview <= 10000
+        && data.importedByUid is string && data.importedByUid == request.auth.uid
+        && isOptionalString(data, 'importedByEmail', 180)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['name', 'email', 'subject', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['name', 'email', 'phone', 'subject', 'message', 'status', 'createdAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && isOptionalString(data, 'phone', 24)
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 2000
+        && data.status in ['open', 'resolved']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'action', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'actorEmail', 'action', 'targetCollection', 'targetId', 'summary', 'createdAt'])
+        && data.actorUid is string && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && isOptionalString(data, 'actorEmail', 180)
+        && isOptionalString(data, 'targetCollection', 80)
+        && isOptionalString(data, 'targetId', 128)
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSiteContent(data) {
+      return data.keys().hasAll(['key', 'updatedAt'])
+        && data.keys().hasOnly(['key', 'heroAnnouncement', 'auditionStatus', 'upiVpa', 'contactEmail', 'instagramHandle', 'updatedAt'])
+        && data.key is string && data.key.size() >= 1 && data.key.size() <= 80
+        && isOptionalString(data, 'heroAnnouncement', 240)
+        && isOptionalString(data, 'auditionStatus', 240)
+        && isOptionalString(data, 'upiVpa', 80)
+        && isOptionalString(data, 'contactEmail', 180)
+        && isOptionalString(data, 'instagramHandle', 80)
+        && data.updatedAt is timestamp;
+    }
+
+    // Health check doc used only by testConnection()
+    match /test/connection {
+      allow get: if false;
+    }
+
+    // Private User Profiles (PII strictly owner or admin; phoneVerified locked to real Phone Auth token)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isOwner(uid)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().phoneVerified == ('phone_number' in request.auth.token && request.auth.token.phone_number != null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            isOwner(uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'email', 'phone', 'normalizedPhone', 'phoneVerified',
+              'college', 'department', 'yearSemester', 'instrument', 'genres',
+              'bio', 'photoUrl', 'publicDirectoryOptIn', 'updatedAt'
+            ]) &&
+            (
+              incoming().phoneVerified == existing().phoneVerified ||
+              (incoming().phoneVerified == true && 'phone_number' in request.auth.token && request.auth.token.phone_number != null)
+            )
+          )
+        );
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    // Public PII-free Member Directory
+    match /publicMembers/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if true;
+      allow create: if isValidId(uid) && isValidPublicMember(incoming())
+        && incoming().updatedAt == request.time
+        && (isContentEditor() || (isOwner(uid) && incoming().uid == request.auth.uid));
+      allow update: if isValidId(uid) && isValidPublicMember(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isContentEditor() || (
+            isOwner(uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'college', 'department', 'yearSemester',
+              'instrument', 'genres', 'photoUrl', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(uid) && (isOwner(uid) || isContentEditor());
+    }
+
+    // Admin RBAC records
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) && isSuperAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(adminUid) && isSuperAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(adminUid) && isSuperAdmin();
+    }
+
+    // Events Catalog & Archive
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (resource.data.published == true || isAdmin());
+      allow list: if resource.data.published == true || isAdmin();
+      allow create: if isValidId(eventId) && isContentEditor()
+        && isValidClubEvent(incoming())
+        && incoming().id == eventId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId) && isContentEditor()
+        && isValidClubEvent(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(eventId) && isSuperAdmin();
+    }
+
+    // Centralized Participants Master Records (accessible by admin, linked user, or matching verified phone)
+    match /participants/{participantId} {
+      allow get: if isValidId(participantId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource.data.linkedUserId == request.auth.uid || matchesVerifiedPhone(resource.data.normalizedPhone)))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (resource.data.linkedUserId == request.auth.uid || matchesVerifiedPhone(resource.data.normalizedPhone))
+      );
+      allow create: if isValidId(participantId) && isEventAdmin()
+        && isValidParticipant(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(participantId) && isEventAdmin()
+        && isValidParticipant(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(participantId) && isSuperAdmin();
+    }
+
+    // Audition Submissions (Vocal DB 1 + Band DB 2 + Live Submissions)
+    match /auditionSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource.data.userId == request.auth.uid || matchesVerifiedPhone(resource.data.normalizedPhone)))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (resource.data.userId == request.auth.uid || matchesVerifiedPhone(resource.data.normalizedPhone))
+      );
+      allow create: if isValidId(submissionId) && isValidAudition(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isEventAdmin() || (
+            isSignedIn()
+            && incoming().sourceDatabase == 'live_portal'
+            && incoming().userId == request.auth.uid
+            && incoming().status == 'submitted'
+          )
+        );
+      allow update: if isValidId(submissionId) && isEventAdmin()
+        && isValidAudition(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(submissionId) && isSuperAdmin();
+    }
+
+    // Farewell Event Contributions (The Final Encore)
+    match /farewellContributions/{recordId} {
+      allow get: if isValidId(recordId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource.data.linkedUserId == request.auth.uid || matchesVerifiedPhone(resource.data.normalizedPhone)))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (resource.data.linkedUserId == request.auth.uid || matchesVerifiedPhone(resource.data.normalizedPhone))
+      );
+      allow create: if isValidId(recordId) && isEventAdmin()
+        && isValidFarewell(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(recordId) && isEventAdmin()
+        && isValidFarewell(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(recordId) && isSuperAdmin();
+    }
+
+    // Winter Music Festival Registrations & Video Submissions
+    match /winterFestivalRegistrations/{regId} {
+      allow get: if isValidId(regId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource.data.userId == request.auth.uid || matchesVerifiedPhone(resource.data.normalizedPhone)))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (resource.data.userId == request.auth.uid || matchesVerifiedPhone(resource.data.normalizedPhone))
+      );
+      allow create: if isValidId(regId) && isSignedIn()
+        && isValidWinterReg(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'submitted'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(regId) && isEventAdmin()
+        && isValidWinterReg(incoming())
+        && incoming().userId == existing().userId
+        && incoming().registrationId == existing().registrationId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(regId) && isSuperAdmin();
+    }
+
+    // Certificates — Public exact-ID verification; list restricted to owner or admin
+    match /certificates/{certificateId} {
+      allow get: if isValidId(certificateId);
+      allow list: if isAdmin() || (isSignedIn() && resource.data.linkedUserId == request.auth.uid);
+      allow create: if isValidId(certificateId) && isEventAdmin()
+        && isValidCertificate(incoming())
+        && incoming().certificateId == certificateId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(certificateId) && isEventAdmin()
+        && isValidCertificate(incoming())
+        && incoming().certificateId == existing().certificateId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(certificateId) && isSuperAdmin();
+    }
+
+    // Donations — Minimum INR 10, strictly pending until verified by admin/provider
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId) && (isAdmin() || (isSignedIn() && resource.data.donorUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.donorUid == request.auth.uid);
+      allow create: if isValidId(donationId) && isValidDonation(incoming())
+        && incoming().status == 'pending_verification'
+        && incoming().amountInr >= 10
+        && (!('donorUid' in incoming()) || incoming().donorUid == null || (isSignedIn() && incoming().donorUid == request.auth.uid))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(donationId) && isSuperAdmin()
+        && isValidDonation(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(donationId) && isSuperAdmin();
+    }
+
+    // Legacy Excel/CSV Import Batch Logs (append-only)
+    match /importBatches/{batchId} {
+      allow get: if isValidId(batchId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(batchId) && isEventAdmin()
+        && isValidImportBatch(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Contact Form Inquiries
+    match /contactMessages/{msgId} {
+      allow get: if isValidId(msgId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(msgId) && isValidContactMessage(incoming())
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(msgId) && isAdmin()
+        && isValidContactMessage(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(msgId) && isSuperAdmin();
+    }
+
+    // Immutable Administrative Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin()
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Editable Site Content Configuration
+    match /siteContent/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isValidId(docId) && isContentEditor()
+        && isValidSiteContent(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Western Music Club — Scottish Church College",
+  "description": "Official digital ecosystem for the Western Music Club, Scottish Church College — uniting auditions, Winter Music Festival registrations, past events archive, member profiles, certificate verification, donations, and centralized legacy database administration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
